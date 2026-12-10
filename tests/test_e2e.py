@@ -97,3 +97,19 @@ def test_filters_applied_to_both_indexes(env):
     a = make(env, FakeLLM())
     for h in a.search("login problem", "carol", category="access", status="resolved"):
         assert h["category"] == "access" and (h["kind"] == "kb" or h["status"] == "resolved")
+
+
+def test_concurrent_analyze_is_thread_safe(env):
+    """The API serves sync endpoints from a thread pool: concurrent analyses must not share a sqlite connection or race on ids."""
+    from concurrent.futures import ThreadPoolExecutor
+    a = make(env, FakeLLM())
+    jobs = [("Outlook will not open", "Outlook hangs at the splash screen with 0x800CCC0E."),
+            ("Cannot print to floor 2 printer", "Printer shows error 79 and jobs are stuck in the queue."),
+            ("VPN drops every few minutes", "The VPN tunnel disconnects from home wifi.")] * 8
+    with ThreadPoolExecutor(max_workers=12) as ex:
+        futs = [ex.submit(a.analyze, t, d, "alice") for t, d in jobs]
+        futs += [ex.submit(a.search, t, "bob") for t, _ in jobs]
+        results = [f.result() for f in futs]  # re-raises any thread's exception
+    ids = [r["ticket_id"] for r in results[:len(jobs)]]
+    assert len(set(ids)) == len(jobs)
+    assert env[0].execute(f"SELECT COUNT(*) FROM analysis_runs WHERE ticket_id IN ({','.join('?' * len(ids))})", ids).fetchone()[0] == len(jobs)

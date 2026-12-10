@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import sqlite3
+import threading
 from contextlib import contextmanager
 from datetime import datetime, timezone
 
@@ -54,11 +55,57 @@ def to_ts(iso: str | None) -> int:
     return int(datetime.fromisoformat(iso.replace("Z", "+00:00")).timestamp())
 
 
-def connect(path=None) -> sqlite3.Connection:
-    con = sqlite3.connect(str(path or config.path("db")), check_same_thread=False)
+def _open(path: str) -> sqlite3.Connection:
+    # timeout = busy wait: a writer waits for another thread's write transaction instead of failing with "database is locked"
+    con = sqlite3.connect(path, timeout=30, check_same_thread=False)
     con.row_factory = sqlite3.Row
     con.execute("PRAGMA journal_mode=WAL")
     return con
+
+
+class ThreadLocalConnection:
+    """Drop-in for sqlite3.Connection that opens one connection per thread.
+
+    A sqlite3 connection (and its cursors and transaction) must not be used by two threads at once; FastAPI runs
+    sync endpoints in a thread pool, so a single shared connection interleaves statements and transactions under load.
+    WAL mode lets the per-thread connections read concurrently; writes are serialised by SQLite itself."""
+
+    def __init__(self, path: str):
+        self.path = path
+        self._local = threading.local()
+
+    @property
+    def raw(self) -> sqlite3.Connection:
+        con = getattr(self._local, "con", None)
+        if con is None:
+            con = self._local.con = _open(self.path)
+        return con
+
+    def __getattr__(self, name):  # execute, executescript, commit, rollback, in_transaction, ...
+        return getattr(self.raw, name)
+
+    def __enter__(self):
+        return self.raw.__enter__()
+
+    def __exit__(self, *exc):
+        return self.raw.__exit__(*exc)
+
+
+def connect(path=None) -> sqlite3.Connection | ThreadLocalConnection:
+    p = str(path or config.path("db"))
+    return _open(p) if p == ":memory:" else ThreadLocalConnection(p)  # :memory: is per-connection, so it cannot be split
+
+
+@contextmanager
+def write_tx(con):
+    """BEGIN IMMEDIATE: take the write lock up front, so read-then-write sequences (e.g. next id) are atomic across threads."""
+    con.execute("BEGIN IMMEDIATE")
+    try:
+        yield con
+        con.commit()
+    except Exception:
+        con.rollback()
+        raise
 
 
 def init_db(con: sqlite3.Connection) -> None:

@@ -69,15 +69,15 @@ class Assistant:
         masked_input = json.dumps({k: n[k] for k in ("title", "description", "application", "affected_service", "environment")}, ensure_ascii=False)
 
         created_at = created_at or now_iso()
-        exists = ticket_id and self.con.execute("SELECT 1 FROM tickets WHERE id=?", (ticket_id,)).fetchone()
-        if not exists:
-            ticket_id = ticket_id or self._next_ticket_id()
-            self.con.execute(
-                "INSERT INTO tickets (id,title,description,symptoms,error_codes,application,affected_service,environment,status,"
-                "assignment_group,access_level,created_at,handled_with_assistant,is_synthetic) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
-                (ticket_id, n["title"], n["description"], n["symptoms"], jdump(n["error_codes"]), n["application"], n["affected_service"],
-                 n["environment"], "open", None, 1, created_at, 0, 0))
-            self.con.commit()
+        with db.write_tx(self.con):  # existence check, next id and insert are one atomic step under concurrent requests
+            exists = ticket_id and self.con.execute("SELECT 1 FROM tickets WHERE id=?", (ticket_id,)).fetchone()
+            if not exists:
+                ticket_id = ticket_id or self._next_ticket_id()
+                self.con.execute(
+                    "INSERT INTO tickets (id,title,description,symptoms,error_codes,application,affected_service,environment,status,"
+                    "assignment_group,access_level,created_at,handled_with_assistant,is_synthetic) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                    (ticket_id, n["title"], n["description"], n["symptoms"], jdump(n["error_codes"]), n["application"], n["affected_service"],
+                     n["environment"], "open", None, 1, created_at, 0, 0))
 
         qtext = ingest.query_text(n)
         pred = self.classify(n)
