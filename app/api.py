@@ -117,9 +117,10 @@ def fb_metrics():
 
 @app.get("/meta")
 def meta():
-    from .taxonomy import categories, priorities
+    from .taxonomy import categories, priorities, taxonomy
     con = A().con
-    return {"categories": categories(), "priorities": priorities(), "users": list(A().cfg["users"]),
+    return {"categories": categories(), "priorities": priorities(), "priority_definitions": taxonomy()["priorities"],
+            "users": list(A().cfg["users"]),
             "applications": [r[0] for r in con.execute("SELECT DISTINCT application FROM docs WHERE application<>'' ORDER BY 1")],
             "groups": [r[0] for r in con.execute("SELECT DISTINCT assignment_group FROM docs WHERE assignment_group<>'' ORDER BY 1")]}
 

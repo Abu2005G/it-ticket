@@ -7,7 +7,7 @@ import re
 import chromadb
 
 from . import config
-from .db import to_ts
+from .db import to_ts, write_tx
 
 COLLECTION = "docs"
 
@@ -67,23 +67,23 @@ class Indexer:
             return
         for i in range(0, len(docs), 256):
             batch = docs[i:i + 256]
-            for d in batch:
-                old = self.con.execute("SELECT rowid FROM docs WHERE doc_id=?", (d["doc_id"],)).fetchone()
-                if old:
-                    self.con.execute("DELETE FROM docs_fts WHERE rowid=?", (old[0],))
-                    self.con.execute("DELETE FROM docs WHERE doc_id=?", (d["doc_id"],))
-                cur = self.con.execute(f"INSERT INTO docs ({','.join(d)}) VALUES ({','.join('?' * len(d))})", list(d.values()))
-                self.con.execute("INSERT INTO docs_fts(rowid, search_text) VALUES (?,?)", (cur.lastrowid, d["search_text"]))
-            vecs = self.embedder.encode([d["search_text"] for d in batch])
+            vecs = self.embedder.encode([d["search_text"] for d in batch])  # slow: done before taking the SQLite write lock
+            with write_tx(self.con):  # short, rolled back on error so no transaction is left open on this thread
+                for d in batch:
+                    old = self.con.execute("SELECT rowid FROM docs WHERE doc_id=?", (d["doc_id"],)).fetchone()
+                    if old:
+                        self.con.execute("DELETE FROM docs_fts WHERE rowid=?", (old[0],))
+                        self.con.execute("DELETE FROM docs WHERE doc_id=?", (d["doc_id"],))
+                    cur = self.con.execute(f"INSERT INTO docs ({','.join(d)}) VALUES ({','.join('?' * len(d))})", list(d.values()))
+                    self.con.execute("INSERT INTO docs_fts(rowid, search_text) VALUES (?,?)", (cur.lastrowid, d["search_text"]))
             meta_keys = ("kind", "ref_id", "application", "category", "status", "assignment_group", "environment", "created_ts", "access_level")
             self.col.upsert(ids=[d["doc_id"] for d in batch], embeddings=vecs.tolist(),
                             metadatas=[{k: d[k] for k in meta_keys} for d in batch])
-        self.con.commit()
 
     def reset(self) -> None:
-        self.con.execute("DELETE FROM docs")
-        self.con.execute("DELETE FROM docs_fts")
-        self.con.commit()
+        with write_tx(self.con):
+            self.con.execute("DELETE FROM docs")
+            self.con.execute("DELETE FROM docs_fts")
         self.client.delete_collection(COLLECTION)
         self.col = self.client.get_or_create_collection(COLLECTION, metadata={"hnsw:space": "cosine"})
 

@@ -1,0 +1,2 @@
+HF_HUB_OFFLINE=1 ~/.venvs/it-ticket/bin/python -m uvicorn app.api:app --port 8000 &>/dev/null &
+~/.venvs/it-ticket/bin/python -m streamlit run console.py &>/dev/null &

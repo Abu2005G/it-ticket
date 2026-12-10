@@ -113,3 +113,19 @@ def test_concurrent_analyze_is_thread_safe(env):
     ids = [r["ticket_id"] for r in results[:len(jobs)]]
     assert len(set(ids)) == len(jobs)
     assert env[0].execute(f"SELECT COUNT(*) FROM analysis_runs WHERE ticket_id IN ({','.join('?' * len(ids))})", ids).fetchone()[0] == len(jobs)
+
+
+def test_failed_write_does_not_leave_transaction_open(tmp_path):
+    """A write that fails mid-transaction must roll back; otherwise the pooled thread's connection keeps the lock
+    (other writers then hit 'database is locked') and its next request fails with 'transaction within a transaction'."""
+    con = db.connect(tmp_path / "x.db")
+    con.execute("CREATE TABLE t (id INTEGER PRIMARY KEY)")
+    con.commit()
+    with pytest.raises(Exception):
+        with db.write_tx(con):
+            con.execute("INSERT INTO t VALUES (1)")
+            con.execute("INSERT INTO t VALUES (1)")  # UNIQUE violation
+    assert not con.in_transaction
+    with db.write_tx(con):  # the same thread's connection is usable again
+        con.execute("INSERT INTO t VALUES (2)")
+    assert [r[0] for r in con.execute("SELECT id FROM t")] == [2]

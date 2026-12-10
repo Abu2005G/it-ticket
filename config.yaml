@@ -10,7 +10,7 @@ embeddings:
 
 reranker:
   backend: bge            # bge | lexical
-  model: BAAI/bge-reranker-v2-m3
+  model: cross-encoder/ms-marco-MiniLM-L-6-v2
 
 retrieval:
   top_k_each: 50

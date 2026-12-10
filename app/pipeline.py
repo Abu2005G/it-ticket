@@ -70,14 +70,14 @@ class Assistant:
 
         created_at = created_at or now_iso()
         with db.write_tx(self.con):  # existence check, next id and insert are one atomic step under concurrent requests
-            exists = ticket_id and self.con.execute("SELECT 1 FROM tickets WHERE id=?", (ticket_id,)).fetchone()
-            if not exists:
-                ticket_id = ticket_id or self._next_ticket_id()
-                self.con.execute(
-                    "INSERT INTO tickets (id,title,description,symptoms,error_codes,application,affected_service,environment,status,"
-                    "assignment_group,access_level,created_at,handled_with_assistant,is_synthetic) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
-                    (ticket_id, n["title"], n["description"], n["symptoms"], jdump(n["error_codes"]), n["application"], n["affected_service"],
-                     n["environment"], "open", None, 1, created_at, 0, 0))
+              exists = ticket_id and self.con.execute("SELECT 1 FROM tickets WHERE id=?", (ticket_id,)).fetchone()
+              if not exists:
+                  ticket_id = ticket_id or self._next_ticket_id()
+                  self.con.execute(
+                      "INSERT INTO tickets (id,title,description,symptoms,error_codes,application,affected_service,environment,status,"
+                      "assignment_group,access_level,created_at,handled_with_assistant,is_synthetic) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                      (ticket_id, n["title"], n["description"], n["symptoms"], jdump(n["error_codes"]), n["application"], n["affected_service"],
+                       n["environment"], "open", None, 1, created_at, 0, 0))
 
         qtext = ingest.query_text(n)
         pred = self.classify(n)
@@ -139,15 +139,15 @@ class Assistant:
         recommended_at = now_iso()
         run_id = "R-" + uuid.uuid4().hex[:10]
         llm_label = "fallback" if mver == "fallback" else model_used
-        self.con.execute(
-            "INSERT INTO analysis_runs VALUES (" + ",".join("?" * 23) + ")",
-            (run_id, ticket_id, analyst, hashlib.sha256(masked_input.encode()).hexdigest(), masked_input, jdump(pred),
-             jdump([{"source_id": h["ref_id"], "kind": h["kind"], "score": round(h["rerank"], 4), "rrf": round(h["rrf"], 5), "excerpt": h["excerpt"],
-                     "category": h["category"], "assignment_group": h["assignment_group"]} for h in hit_dicts]),
-             jdump(rec) if rec else None, detail["band"], jdump({**detail, "dropped_steps": dropped}), jdump(dups), jdump(escalation),
-             llm_label, routing_reason, tin, tout, cost, PROMPT_VERSION, prompt, mver, int((time.time() - t0) * 1000), recommended_at, None))
-        self.con.execute("UPDATE tickets SET recommended_at=? WHERE id=?", (recommended_at, ticket_id))
-        self.con.commit()
+        with db.write_tx(self.con):
+            self.con.execute(
+                "INSERT INTO analysis_runs VALUES (" + ",".join("?" * 23) + ")",
+                (run_id, ticket_id, analyst, hashlib.sha256(masked_input.encode()).hexdigest(), masked_input, jdump(pred),
+                 jdump([{"source_id": h["ref_id"], "kind": h["kind"], "score": round(h["rerank"], 4), "rrf": round(h["rrf"], 5), "excerpt": h["excerpt"],
+                         "category": h["category"], "assignment_group": h["assignment_group"]} for h in hit_dicts]),
+                 jdump(rec) if rec else None, detail["band"], jdump({**detail, "dropped_steps": dropped}), jdump(dups), jdump(escalation),
+                 llm_label, routing_reason, tin, tout, cost, PROMPT_VERSION, prompt, mver, int((time.time() - t0) * 1000), recommended_at, None))
+            self.con.execute("UPDATE tickets SET recommended_at=? WHERE id=?", (recommended_at, ticket_id))
         if not exists:
             self.indexer.index_ticket(ticket_id)  # new open tickets become duplicate-detection candidates
 
@@ -170,11 +170,11 @@ class Assistant:
         if not self.con.execute("SELECT 1 FROM analysis_runs WHERE id=?", (run_id,)).fetchone():
             raise KeyError(run_id)
         fid = "F-" + uuid.uuid4().hex[:10]
-        self.con.execute("INSERT INTO feedback VALUES (?,?,?,?,?,?,?,?)",
-                         (fid, run_id, target_type, target_id, verdict, ingest.mask_pii(comment or ""), reviewer, now_iso()))
-        if target_type == "recommendation":
-            self.con.execute("UPDATE analysis_runs SET reviewer_decision=? WHERE id=?", (verdict, run_id))
-        self.con.commit()
+        with db.write_tx(self.con):
+              self.con.execute("INSERT INTO feedback VALUES (?,?,?,?,?,?,?,?)",
+                               (fid, run_id, target_type, target_id, verdict, ingest.mask_pii(comment or ""), reviewer, now_iso()))
+              if target_type == "recommendation":
+                  self.con.execute("UPDATE analysis_runs SET reviewer_decision=? WHERE id=?", (verdict, run_id))
         return fid
 
     def resolve(self, ticket_id: str, recommendation_used: bool, resolution_notes: str | None = None,
@@ -187,12 +187,12 @@ class Assistant:
         labels = labels or {}
         vals = {lab: labels.get(lab) or (pred.get(lab) or {}).get("top") for lab in ("category", "subcategory", "priority", "intent")}
         used = int(bool(recommendation_used and run))
-        self.con.execute(
-            "UPDATE tickets SET status='resolved', resolved_at=?, handled_with_assistant=?, resolution_notes=COALESCE(?,resolution_notes),"
-            "category=?, subcategory=?, priority=?, intent=?, assignment_group=COALESCE(assignment_group,?) WHERE id=?",
-            (resolved_at or now_iso(), used, ingest.mask_pii(resolution_notes) if resolution_notes else None, vals["category"], vals["subcategory"],
-             vals["priority"], vals["intent"], self.cfg["assignment_groups"].get(vals["category"]), ticket_id))
-        self.con.commit()
+        with db.write_tx(self.con):
+            self.con.execute(
+                "UPDATE tickets SET status='resolved', resolved_at=?, handled_with_assistant=?, resolution_notes=COALESCE(?,resolution_notes),"
+                "category=?, subcategory=?, priority=?, intent=?, assignment_group=COALESCE(assignment_group,?) WHERE id=?",
+                (resolved_at or now_iso(), used, ingest.mask_pii(resolution_notes) if resolution_notes else None, vals["category"], vals["subcategory"],
+                 vals["priority"], vals["intent"], self.cfg["assignment_groups"].get(vals["category"]), ticket_id))
         self.indexer.index_ticket(ticket_id)  # a closed ticket is indexed as resolved evidence
         return dict(self.con.execute("SELECT * FROM tickets WHERE id=?", (ticket_id,)).fetchone())
 
