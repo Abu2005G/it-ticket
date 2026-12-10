@@ -1,0 +1,73 @@
+paths:
+  db: data/tickets.db
+  chroma: data/chroma
+  models: data/models
+  gate_thresholds: data/models/gate_thresholds.json
+
+embeddings:
+  backend: bge            # bge | hashing (hashing = offline fallback, used automatically if torch is missing)
+  model: BAAI/bge-small-en-v1.5
+
+reranker:
+  backend: bge            # bge | lexical
+  model: BAAI/bge-reranker-v2-m3
+
+retrieval:
+  top_k_each: 50
+  top_k_final: 10
+  rrf_k: 60
+  evidence_k: 5                    # evidence excerpts sent to the LLM
+  category_filter_min_prob: 0.60   # hard-filter on predicted category only when the classifier is this sure
+
+classifier:
+  tiebreak_margin: 0.10            # call LLM tie-breaker when top-2 category probs are this close
+
+duplicates:
+  min_rerank: 0.80
+  window_days: 14
+  require_same_service: true
+
+# Confidence gate. data/models/gate_thresholds.json (written by scripts/tune_gate.py) overrides these.
+gate:
+  high:   {cat_prob: 0.80, rerank: 0.70, agreement: 0.67}
+  low:    {cat_prob: 0.45, rerank: 0.30, agreement: 0.34}
+  citation_downgrade_below: 0.80   # post-LLM: citation pass rate below this drops one band
+  citation_low_below: 0.50         # ...below this goes to Low (escalate)
+
+llm:
+  provider: deepseek
+  base_url: https://api.deepseek.com
+  timeout_s: 20
+  fallback: ollama/qwen3:4b
+  ollama_url: http://localhost:11434/v1
+  retries: 2
+  temperature: 0.2
+  routing:
+    default: deepseek-flash
+    pro_model: deepseek-v4-pro
+    pro_if_priority: [P1, P2]
+    pro_if_p1p2_prob_above: 0.30
+    pro_if_confidence: [medium]
+    retry_on_pro_if_flash_fails: true
+  prices_per_1m:                   # peak prices, USD
+    deepseek-flash:  {input: 0.30, output: 1.20}
+    deepseek-v4-pro: {input: 1.32, output: 3.96}
+
+citations:
+  min_support: 0.25                # share of a step's content words found in its cited excerpts
+
+# Simulated analysts (access_level: highest ticket/KB level they may see)
+users:
+  alice: {role: analyst, access_level: 1}
+  bob:   {role: senior_analyst, access_level: 2}
+  carol: {role: admin, access_level: 3}
+
+# category -> assignment group (escalation target)
+assignment_groups:
+  access: Identity & Access
+  application_error: Application Support
+  network: Network Operations
+  hardware: Desktop Engineering
+  email: Messaging
+  configuration: Endpoint Management
+  performance: Platform Operations

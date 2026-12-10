@@ -1,0 +1,15 @@
+# Single taxonomy file. Replace with a real ITSM taxonomy as needed.
+priorities:
+  P1: Critical - service down for many users or a security incident
+  P2: High - major function broken, no workaround
+  P3: Medium - single user or workaround exists
+  P4: Low - minor issue or request
+intents: [incident, service_request, how_to]
+categories:
+  access: [sso_login, password_mfa, vpn_access, permissions]
+  application_error: [crash, error_code, install_update, data_issue]
+  network: [wifi, vpn_connectivity, dns_connectivity, outage]
+  hardware: [laptop, peripherals, printer, display]
+  email: [outlook_client, mailbox, delivery, calendar]
+  configuration: [os_settings, policy_gpo, software_config, device_enrollment]
+  performance: [slow_device, slow_app, high_resource, storage]
